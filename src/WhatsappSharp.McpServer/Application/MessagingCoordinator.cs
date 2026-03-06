@@ -3,7 +3,8 @@ using WhatsappSharp.McpServer.Domain;
 namespace WhatsappSharp.McpServer.Application;
 
 public sealed class MessagingCoordinator(
-    IWhatsappSessionAdapter sessionAdapter,
+    IWhatsappAuthAdapter authAdapter,
+    IWhatsappMessagingAdapter messagingAdapter,
     ISafetyPolicyEvaluator safetyPolicy,
     IAuditLog auditLog)
 {
@@ -11,7 +12,7 @@ public sealed class MessagingCoordinator(
         SendMessageRequest request,
         CancellationToken cancellationToken)
     {
-        if (!sessionAdapter.IsConnected)
+        if (!authAdapter.IsConnected)
         {
             await auditLog.WriteAsync(
                 new AuditEntry(AuditAction.SendMessageDenied, request.ChatId, DateTimeOffset.UtcNow, "Session disconnected"),
@@ -20,16 +21,27 @@ public sealed class MessagingCoordinator(
             throw new InvalidOperationException("WhatsApp session is disconnected.");
         }
 
-        if (!safetyPolicy.CanSendMessage(request))
+        var policyDecision = safetyPolicy.Evaluate(request);
+
+        if (!policyDecision.IsAllowed)
         {
             await auditLog.WriteAsync(
-                new AuditEntry(AuditAction.SendMessageDenied, request.ChatId, DateTimeOffset.UtcNow, "Policy denied outbound send"),
+                new AuditEntry(AuditAction.SendMessageDenied, request.ChatId, DateTimeOffset.UtcNow, policyDecision.Reason),
                 cancellationToken);
+
+            if (policyDecision.RequiresConfirmation)
+            {
+                throw new InvalidOperationException(policyDecision.Reason);
+            }
 
             throw new UnauthorizedAccessException("Send policy rejected the outbound message.");
         }
 
-        var result = await sessionAdapter.SendTextMessageAsync(request, cancellationToken);
+        await auditLog.WriteAsync(
+            new AuditEntry(AuditAction.SendMessageAllowed, request.ChatId, DateTimeOffset.UtcNow, policyDecision.Reason),
+            cancellationToken);
+
+        var result = await messagingAdapter.SendTextMessageAsync(request, cancellationToken);
 
         await auditLog.WriteAsync(
             new AuditEntry(AuditAction.SendMessageSucceeded, request.ChatId, DateTimeOffset.UtcNow, "Message sent"),
