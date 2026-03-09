@@ -9,6 +9,7 @@ public sealed class StartupLifecycleHostedService(
     StartupLifecycleCoordinator startupLifecycleCoordinator,
     PairingCoordinator pairingCoordinator,
     InitialSyncCoordinator initialSyncCoordinator,
+    LifecycleTransitionService lifecycleTransitionService,
     ILifecycleStateStore lifecycleStateStore,
     ILogger<StartupLifecycleHostedService> logger) : IHostedService
 {
@@ -16,7 +17,9 @@ public sealed class StartupLifecycleHostedService(
     {
         try
         {
+            logger.LogInformation("Initializing canonical store.");
             await canonicalStoreMigrator.InitializeAsync(cancellationToken);
+            logger.LogInformation("Canonical store initialized.");
             var finalState = await startupLifecycleCoordinator.StartAsync(cancellationToken);
 
             if (finalState == LifecycleState.PairingRequired)
@@ -36,7 +39,10 @@ public sealed class StartupLifecycleHostedService(
         }
         catch (Exception ex)
         {
-            lifecycleStateStore.TransitionTo(LifecycleState.Faulted, DateTimeOffset.UtcNow, ex.Message);
+            await lifecycleTransitionService.TransitionAsync(
+                LifecycleState.Faulted,
+                ex.Message,
+                CancellationToken.None);
             logger.LogError(ex, "Startup lifecycle failed.");
             throw;
         }

@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Logging.Abstractions;
 using WhatsappSharp.McpServer.Application;
 using WhatsappSharp.McpServer.Domain;
 using WhatsappSharp.McpServer.Infrastructure;
@@ -14,10 +15,11 @@ public sealed class PairingCoordinatorTests : IDisposable
     {
         Directory.CreateDirectory(_tempDirectoryPath);
         var lifecycleStore = CreateLifecycleStore(LifecycleState.PairingRequired);
+        var lifecycleEvents = new InMemoryLifecycleEventRepository();
         var repository = new InMemorySessionRepository();
         var authAdapter = new InMemoryWhatsappAuthAdapter(repository, TimeProvider.System);
         var presentationStore = CreatePresentationStore();
-        var sut = new PairingCoordinator(authAdapter, lifecycleStore, repository, presentationStore, TimeProvider.System);
+        var sut = CreateCoordinator(authAdapter, lifecycleStore, lifecycleEvents, repository, presentationStore);
 
         var payload = await sut.GetPairingCodeAsync(CancellationToken.None);
 
@@ -31,13 +33,14 @@ public sealed class PairingCoordinatorTests : IDisposable
     {
         Directory.CreateDirectory(_tempDirectoryPath);
         var lifecycleStore = CreateLifecycleStore(LifecycleState.QrCodeAvailable);
+        var lifecycleEvents = new InMemoryLifecycleEventRepository();
         var repository = new InMemorySessionRepository();
         var authAdapter = new InMemoryWhatsappAuthAdapter(repository, TimeProvider.System);
         var presentationStore = CreatePresentationStore();
         await presentationStore.PresentAsync(
             new PairingCodePayload("expired", DateTimeOffset.UtcNow.AddMinutes(-2), DateTimeOffset.UtcNow.AddMinutes(-1)),
             CancellationToken.None);
-        var sut = new PairingCoordinator(authAdapter, lifecycleStore, repository, presentationStore, TimeProvider.System);
+        var sut = CreateCoordinator(authAdapter, lifecycleStore, lifecycleEvents, repository, presentationStore);
 
         var refreshedPayload = await sut.GetPairingCodeAsync(CancellationToken.None);
 
@@ -50,10 +53,11 @@ public sealed class PairingCoordinatorTests : IDisposable
     {
         Directory.CreateDirectory(_tempDirectoryPath);
         var lifecycleStore = CreateLifecycleStore(LifecycleState.PairingRequired);
+        var lifecycleEvents = new InMemoryLifecycleEventRepository();
         var repository = new InMemorySessionRepository();
         var authAdapter = new InMemoryWhatsappAuthAdapter(repository, TimeProvider.System);
         var presentationStore = CreatePresentationStore();
-        var sut = new PairingCoordinator(authAdapter, lifecycleStore, repository, presentationStore, TimeProvider.System);
+        var sut = CreateCoordinator(authAdapter, lifecycleStore, lifecycleEvents, repository, presentationStore);
         await sut.GetPairingCodeAsync(CancellationToken.None);
 
         authAdapter.CompletePairing(
@@ -79,10 +83,11 @@ public sealed class PairingCoordinatorTests : IDisposable
     {
         Directory.CreateDirectory(_tempDirectoryPath);
         var lifecycleStore = CreateLifecycleStore(LifecycleState.PairingRequired);
+        var lifecycleEvents = new InMemoryLifecycleEventRepository();
         var repository = new InMemorySessionRepository();
         var authAdapter = new InMemoryWhatsappAuthAdapter(repository, TimeProvider.System);
         var presentationStore = CreatePresentationStore();
-        var sut = new PairingCoordinator(authAdapter, lifecycleStore, repository, presentationStore, TimeProvider.System);
+        var sut = CreateCoordinator(authAdapter, lifecycleStore, lifecycleEvents, repository, presentationStore);
         await sut.GetPairingCodeAsync(CancellationToken.None);
         authAdapter.CompletePairing(new LinkedDeviceSession("linked-device", "session-material", DateTimeOffset.UtcNow));
         await sut.CompletePairingAsync(CancellationToken.None);
@@ -102,6 +107,25 @@ public sealed class PairingCoordinatorTests : IDisposable
 
     private FilePairingQrPresentationStore CreatePresentationStore() =>
         new(Options.Create(new PairingPresentationOptions { FilePath = GetPresentationFilePath() }));
+
+    private static PairingCoordinator CreateCoordinator(
+        InMemoryWhatsappAuthAdapter authAdapter,
+        InMemoryLifecycleStateStore lifecycleStore,
+        InMemoryLifecycleEventRepository lifecycleEvents,
+        ISessionRepository repository,
+        FilePairingQrPresentationStore presentationStore) =>
+        new(
+            authAdapter,
+            lifecycleStore,
+            new LifecycleTransitionService(
+                lifecycleStore,
+                lifecycleEvents,
+                TimeProvider.System,
+                NullLogger<LifecycleTransitionService>.Instance),
+            repository,
+            presentationStore,
+            TimeProvider.System,
+            NullLogger<PairingCoordinator>.Instance);
 
     private InMemoryLifecycleStateStore CreateLifecycleStore(LifecycleState initialState)
     {

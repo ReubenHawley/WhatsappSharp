@@ -203,6 +203,20 @@ public sealed class InMemoryLifecycleStateStore : ILifecycleStateStore
     }
 }
 
+public sealed class InMemoryLifecycleEventRepository : ILifecycleEventRepository
+{
+    public List<LifecycleEventRecord> Entries { get; } = new();
+
+    public ValueTask AppendAsync(LifecycleEventRecord entry, CancellationToken cancellationToken)
+    {
+        Entries.Add(entry with { Id = Entries.Count + 1 });
+        return ValueTask.CompletedTask;
+    }
+
+    public ValueTask<IReadOnlyList<LifecycleEventRecord>> ListLifecycleEventsAsync(CancellationToken cancellationToken) =>
+        ValueTask.FromResult<IReadOnlyList<LifecycleEventRecord>>(Entries.ToArray());
+}
+
 public sealed class InMemoryAuditLog : IAuditLog
 {
     public List<AuditEntry> Entries { get; } = new();

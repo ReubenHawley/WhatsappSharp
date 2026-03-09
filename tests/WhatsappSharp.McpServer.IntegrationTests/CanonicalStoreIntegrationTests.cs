@@ -92,6 +92,7 @@ public sealed class CanonicalStoreIntegrationTests : IDisposable
 
         var lifecycleStateStore = new InMemoryLifecycleStateStore();
         lifecycleStateStore.TransitionTo(LifecycleState.SyncingInitialData, DateTimeOffset.UtcNow, "Test setup");
+        var lifecycleEvents = new InMemoryLifecycleEventRepository();
 
         var coordinator = new InitialSyncCoordinator(
             authAdapter,
@@ -103,6 +104,11 @@ public sealed class CanonicalStoreIntegrationTests : IDisposable
             store,
             store,
             lifecycleStateStore,
+            new LifecycleTransitionService(
+                lifecycleStateStore,
+                lifecycleEvents,
+                TimeProvider.System,
+                NullLogger<LifecycleTransitionService>.Instance),
             TimeProvider.System,
             Options.Create(new InitialSyncOptions { MessagesPerChatLimit = 2 }),
             NullLogger<InitialSyncCoordinator>.Instance);
@@ -138,6 +144,8 @@ public sealed class CanonicalStoreIntegrationTests : IDisposable
         await authAdapter.ConnectAsync(CancellationToken.None);
         var lifecycleStateStore = new InMemoryLifecycleStateStore();
         lifecycleStateStore.TransitionTo(LifecycleState.Ready, DateTimeOffset.UtcNow, "Test setup");
+        var lifecycleEvents = new InMemoryLifecycleEventRepository();
+        var sessionRepository = new StubSessionRepository();
 
         var service = new RealtimeEventIngestionService(
             eventStreamAdapter,
@@ -146,7 +154,13 @@ public sealed class CanonicalStoreIntegrationTests : IDisposable
             store,
             store,
             lifecycleStateStore,
+            new LifecycleTransitionService(
+                lifecycleStateStore,
+                lifecycleEvents,
+                TimeProvider.System,
+                NullLogger<LifecycleTransitionService>.Instance),
             authAdapter,
+            sessionRepository,
             TimeProvider.System,
             NullLogger<RealtimeEventIngestionService>.Instance);
 
@@ -170,6 +184,7 @@ public sealed class CanonicalStoreIntegrationTests : IDisposable
         Assert.Equal("Hello from inbound", chats[0].LastMessagePreview);
         Assert.Equal(LifecycleState.ReauthRequired, lifecycleStateStore.CurrentState);
         Assert.False(authAdapter.IsConnected);
+        Assert.True(sessionRepository.DeleteCalled);
     }
 
     [Fact]
@@ -225,11 +240,17 @@ public sealed class CanonicalStoreIntegrationTests : IDisposable
 
     private sealed class StubSessionRepository : ISessionRepository
     {
+        public bool DeleteCalled { get; private set; }
+
         public ValueTask SaveAsync(DeviceSession session, CancellationToken cancellationToken) => ValueTask.CompletedTask;
 
         public ValueTask<SessionLoadResult> LoadAsync(CancellationToken cancellationToken) =>
             ValueTask.FromResult(SessionLoadResult.NotFound());
 
-        public ValueTask DeleteAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
+        public ValueTask DeleteAsync(CancellationToken cancellationToken)
+        {
+            DeleteCalled = true;
+            return ValueTask.CompletedTask;
+        }
     }
 }

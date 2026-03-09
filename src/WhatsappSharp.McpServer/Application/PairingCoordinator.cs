@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using WhatsappSharp.McpServer.Domain;
 
 namespace WhatsappSharp.McpServer.Application;
@@ -5,9 +6,11 @@ namespace WhatsappSharp.McpServer.Application;
 public sealed class PairingCoordinator(
     IWhatsappAuthAdapter authAdapter,
     ILifecycleStateStore lifecycleStateStore,
+    LifecycleTransitionService lifecycleTransitionService,
     ISessionRepository sessionRepository,
     IPairingQrPresentationStore pairingQrPresentationStore,
-    TimeProvider timeProvider)
+    TimeProvider timeProvider,
+    ILogger<PairingCoordinator> logger)
 {
     public async ValueTask<PairingCodePayload> GetPairingCodeAsync(CancellationToken cancellationToken)
     {
@@ -21,8 +24,15 @@ public sealed class PairingCoordinator(
         }
 
         var nextPayload = await authAdapter.RequestPairingCodeAsync(cancellationToken);
-        lifecycleStateStore.TransitionTo(LifecycleState.QrCodeAvailable, timeProvider.GetUtcNow(), BuildReason(currentPayload));
+        await lifecycleTransitionService.TransitionAsync(
+            LifecycleState.QrCodeAvailable,
+            BuildReason(currentPayload),
+            cancellationToken);
         await pairingQrPresentationStore.PresentAsync(nextPayload, cancellationToken);
+        logger.LogInformation(
+            "Pairing QR prepared. Payload={Payload} ExpiresAtUtc={ExpiresAtUtc}",
+            nextPayload.Payload,
+            nextPayload.ExpiresAtUtc);
 
         return nextPayload;
     }
@@ -59,10 +69,15 @@ public sealed class PairingCoordinator(
 
         await pairingQrPresentationStore.ClearAsync(cancellationToken);
 
-        lifecycleStateStore.TransitionTo(
+        await lifecycleTransitionService.TransitionAsync(
             LifecycleState.SyncingInitialData,
-            timeProvider.GetUtcNow(),
-            $"Pairing succeeded using QR {activePayload.Payload}; preparing initial sync.");
+            $"Pairing succeeded using QR {activePayload.Payload}; preparing initial sync.",
+            cancellationToken);
+
+        logger.LogInformation(
+            "Pairing completed for session {SessionId} authenticated at {AuthenticatedAtUtc}",
+            linkedSession.SessionId,
+            linkedSession.AuthenticatedAtUtc);
 
         return lifecycleStateStore.CurrentState;
     }

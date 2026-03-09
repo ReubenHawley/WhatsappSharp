@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using WhatsappSharp.McpServer.Domain;
@@ -14,18 +15,23 @@ public sealed class InitialSyncCoordinator(
     IMediaItemRepository mediaItemRepository,
     ISyncCheckpointRepository syncCheckpointRepository,
     ILifecycleStateStore lifecycleStateStore,
+    LifecycleTransitionService lifecycleTransitionService,
     TimeProvider timeProvider,
     IOptions<InitialSyncOptions> options,
     ILogger<InitialSyncCoordinator> logger)
 {
     public async ValueTask<InitialSyncResult> RunAsync(CancellationToken cancellationToken)
     {
+        var startedAtUtc = timeProvider.GetUtcNow();
+        var stopwatch = Stopwatch.StartNew();
+
         if (lifecycleStateStore.CurrentState == LifecycleState.RestoringSession)
         {
-            lifecycleStateStore.TransitionTo(
+            await lifecycleTransitionService.TransitionAsync(
                 LifecycleState.SyncingInitialData,
-                timeProvider.GetUtcNow(),
-                "Restored session requires an initial sync pass.");
+                "Restored session requires an initial sync pass.",
+                cancellationToken,
+                startedAtUtc);
         }
         else if (lifecycleStateStore.CurrentState != LifecycleState.SyncingInitialData)
         {
@@ -37,6 +43,10 @@ public sealed class InitialSyncCoordinator(
         {
             await authAdapter.ConnectAsync(cancellationToken);
         }
+
+        logger.LogInformation(
+            "Initial sync starting. MessageLimitPerChat={MessagesPerChatLimit}",
+            options.Value.MessagesPerChatLimit);
 
         var chatCount = 0;
         var contactCount = 0;
@@ -74,6 +84,7 @@ public sealed class InitialSyncCoordinator(
             new SyncCheckpointRecord("initial.chats", $"count:{chatCount}", "Completed", chatCount, timeProvider.GetUtcNow()),
             cancellationToken);
         checkpointCount++;
+        logger.LogInformation("Initial sync phase completed. Phase={Phase} ItemCount={ItemCount}", "Chats", chatCount);
 
         await foreach (var contact in syncAdapter.GetContactsAsync(cancellationToken))
         {
@@ -87,6 +98,7 @@ public sealed class InitialSyncCoordinator(
             new SyncCheckpointRecord("initial.contacts", $"count:{contactCount}", "Completed", contactCount, timeProvider.GetUtcNow()),
             cancellationToken);
         checkpointCount++;
+        logger.LogInformation("Initial sync phase completed. Phase={Phase} ItemCount={ItemCount}", "Contacts", contactCount);
 
         foreach (var chat in chats.Where(chat => chat.IsGroup))
         {
@@ -107,6 +119,7 @@ public sealed class InitialSyncCoordinator(
             new SyncCheckpointRecord("initial.group-participants", $"count:{participantCount}", "Completed", participantCount, timeProvider.GetUtcNow()),
             cancellationToken);
         checkpointCount++;
+        logger.LogInformation("Initial sync phase completed. Phase={Phase} ItemCount={ItemCount}", "GroupParticipants", participantCount);
 
         foreach (var chat in chats)
         {
@@ -150,6 +163,7 @@ public sealed class InitialSyncCoordinator(
             new SyncCheckpointRecord("initial.messages", $"count:{messageCount}", "Completed", messageCount, timeProvider.GetUtcNow()),
             cancellationToken);
         checkpointCount++;
+        logger.LogInformation("Initial sync phase completed. Phase={Phase} ItemCount={ItemCount}", "Messages", messageCount);
 
         var completedAtUtc = timeProvider.GetUtcNow();
         await syncCheckpointRepository.UpsertAsync(
@@ -157,10 +171,16 @@ public sealed class InitialSyncCoordinator(
             cancellationToken);
         checkpointCount++;
 
-        lifecycleStateStore.TransitionTo(LifecycleState.Ready, completedAtUtc, "Initial sync completed successfully.");
+        await lifecycleTransitionService.TransitionAsync(
+            LifecycleState.Ready,
+            "Initial sync completed successfully.",
+            cancellationToken,
+            completedAtUtc);
+        stopwatch.Stop();
 
         logger.LogInformation(
-            "Initial sync completed. Chats={ChatCount} Contacts={ContactCount} Participants={ParticipantCount} Messages={MessageCount} Media={MediaCount}",
+            "Initial sync completed. DurationMs={DurationMs} Chats={ChatCount} Contacts={ContactCount} Participants={ParticipantCount} Messages={MessageCount} Media={MediaCount}",
+            stopwatch.ElapsedMilliseconds,
             chatCount,
             contactCount,
             participantCount,

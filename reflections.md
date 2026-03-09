@@ -55,3 +55,56 @@ Startup integration point: `C:\Users\reube\.codex\worktrees\e119\WhatsappSharp\s
 Key integration coverage: `C:\Users\reube\.codex\worktrees\e119\WhatsappSharp\tests\WhatsappSharp.McpServer.IntegrationTests\CanonicalStoreIntegrationTests.cs`  
 Verification commands: `dotnet build WhatsappSharp.slnx`, `dotnet test WhatsappSharp.slnx`, `dotnet run --project src/WhatsappSharp.Host/WhatsappSharp.Host.csproj --no-build`  
 Host verification artifact path: `C:\Users\reube\.codex\worktrees\e119\WhatsappSharp\src\WhatsappSharp.Host\bin\Debug\net10.0\data\whatsappsharp.db`
+
+## Backlog issues 9-11 - 2026-03-06T14:13:57.4197583+01:00
+**Situation**  
+After the persistence and sync tranche, the project still lacked the actual MCP transport boundary, meaningful outbound demo safety controls, and a real media-download path. The backlog for Issues 9 through 11 was the first point where the demo needed to behave like an MCP server instead of a library with tests around it.
+
+**Task**  
+I needed to add a minimum viable MCP stdio host and tool surface, route outbound sends through lifecycle-aware policy and audit logic, and implement on-demand media downloads with local caching. The work also needed to stay testable without real user authentication.
+
+**Action**  
+I added a worker-hosted stdio JSON-RPC loop, moved host logging to stderr to keep stdout protocol-clean, and exposed the six required tools through `WhatsappMcpToolService`. I expanded outbound policy evaluation to enforce lifecycle readiness, allowlist and blocklist behavior, confirmation-required chats, and rate limiting, then updated `MessagingCoordinator` so allow and deny decisions are both audited before the messaging adapter runs. I also added `MediaDownloadService` plus an HTTP fetcher, storing metadata during sync and downloading bytes only when explicitly requested into a cache directory. I verified the host by launching the built DLL in integration tests and sending real initialize, tools/list, and tools/call requests over stdio.
+
+**Result**  
+Issues 9, 10, and 11 are implemented. The host now speaks a minimal MCP-compatible stdio protocol, the required tools are discoverable and callable, send safety policy decisions are enforced and audited, and media metadata can be turned into cached files on demand. The focused test set for the MCP host, outbound policy evaluator, messaging coordinator, message flow integration, and media downloader passed.
+
+**Reflection**  
+The main trap in this batch was transport cleanliness: any stdout logging would have made the MCP host look broken even when the tool logic was correct. Moving logs to stderr early was the right call, and the host integration test was the proof point because it exercised the same process boundary that a real client will hit. Next time I should add the transport-level integration test at the same time as the first host loop, because stdio servers fail in ways that unit tests usually do not expose.
+
+**State & Artifacts**  
+Workspace: `C:\Users\reube\.codex\worktrees\e119\WhatsappSharp`  
+Completed backlog scope: Issues 9, 10, and 11  
+MCP host transport: `C:\Users\reube\.codex\worktrees\e119\WhatsappSharp\src\WhatsappSharp.Host\McpStdioHostedService.cs`  
+Host entrypoint and stderr logging: `C:\Users\reube\.codex\worktrees\e119\WhatsappSharp\src\WhatsappSharp.Host\Program.cs`, `C:\Users\reube\.codex\worktrees\e119\WhatsappSharp\src\WhatsappSharp.Host\StderrLoggerProvider.cs`  
+Tool surface: `C:\Users\reube\.codex\worktrees\e119\WhatsappSharp\src\WhatsappSharp.McpServer\Application\WhatsappMcpToolService.cs`  
+Policy implementation: `C:\Users\reube\.codex\worktrees\e119\WhatsappSharp\src\WhatsappSharp.McpServer\Infrastructure\PolicyImplementations.cs`, `C:\Users\reube\.codex\worktrees\e119\WhatsappSharp\src\WhatsappSharp.McpServer\Application\MessagingCoordinator.cs`  
+Media download path: `C:\Users\reube\.codex\worktrees\e119\WhatsappSharp\src\WhatsappSharp.McpServer\Application\MediaDownloadService.cs`, `C:\Users\reube\.codex\worktrees\e119\WhatsappSharp\src\WhatsappSharp.McpServer\Infrastructure\MediaContentFetcher.cs`  
+Key tests: `C:\Users\reube\.codex\worktrees\e119\WhatsappSharp\tests\WhatsappSharp.McpServer.IntegrationTests\McpHostIntegrationTests.cs`, `C:\Users\reube\.codex\worktrees\e119\WhatsappSharp\tests\WhatsappSharp.McpServer.IntegrationTests\MessageFlowIntegrationTests.cs`, `C:\Users\reube\.codex\worktrees\e119\WhatsappSharp\tests\WhatsappSharp.McpServer.UnitTests\OutboundPolicyEvaluatorTests.cs`, `C:\Users\reube\.codex\worktrees\e119\WhatsappSharp\tests\WhatsappSharp.McpServer.UnitTests\MediaDownloadServiceTests.cs`  
+Verification commands: `dotnet build WhatsappSharp.slnx`, `dotnet test WhatsappSharp.slnx --filter "FullyQualifiedName~McpHostIntegrationTests|FullyQualifiedName~MessagingCoordinatorTests|FullyQualifiedName~OutboundPolicyEvaluatorTests|FullyQualifiedName~MediaDownloadServiceTests|FullyQualifiedName~MessageFlowIntegrationTests"`
+
+## Backlog issues 12-14 - 2026-03-09T14:18:28.5705025+01:00
+**Situation**  
+The MCP demo surface existed, but the highest-risk lifecycle paths were still only partially covered and there was no operator-facing status command or runbook. The remaining backlog items were about proving the restart and recovery behavior, exposing diagnostics that made those paths inspectable, and documenting the steps for another developer to run the demo without guesswork.
+
+**Task**  
+I needed to finish Issues 12, 13, and 14 end to end. That meant adding automated integration coverage for first-run pairing, restart restore, invalid stored session handling, and live disconnect recovery, then adding structured lifecycle diagnostics plus a human-readable status command, and finally documenting the demo run flow and verification steps.
+
+**Action**  
+I introduced `LifecycleTransitionService` so every meaningful lifecycle change now logs consistently and is persisted into the canonical store. I tightened startup to read the actual session repository, mark valid persisted sessions as `Restored`, and send invalid stored sessions to `ReauthRequired` instead of silently treating them as first-run. I expanded realtime event handling so disconnects move the lifecycle into a recovery state, reconnects return it to `Ready`, and invalidation deletes stored session material before transitioning to `ReauthRequired`. On top of that, I added `StatusCommandService` and host-side `--status` handling so the operator can print a human-readable summary without starting the stdio server. Finally, I added dedicated lifecycle recovery integration tests plus a status-command integration test and wrote `docs/demo-runbook.md` with prerequisites, expected lifecycle states, startup and restart instructions, SQLite checks, and MCP tool verification steps.
+
+**Result**  
+Issues 12, 13, and 14 are implemented and verified. The repository now has automated recovery coverage for first run, restart, invalid session, and disconnect/reconnect paths; lifecycle transitions are logged and persisted; the host supports `--status` for human-readable diagnostics; and the runbook documents the current demo flow and success criteria. `dotnet build WhatsappSharp.slnx` and `dotnet test WhatsappSharp.slnx` both passed with no skipped tests.
+
+**Reflection**  
+The important correction in this batch was treating lifecycle transitions as first-class persisted artifacts rather than transient in-memory state. Once I centralized transition recording, the restart and recovery tests became much easier to reason about and the status command stopped needing special-case logic to guess what had happened in a previous process. Next time I should centralize state transitions earlier in the project, because retrofitting persistence and observability onto scattered `TransitionTo` calls creates more constructor churn than it would have if the transition boundary were explicit from the start.
+
+**State & Artifacts**  
+Workspace: `C:\Users\reube\.codex\worktrees\e119\WhatsappSharp`  
+Completed backlog scope: Issues 12, 13, and 14  
+Lifecycle transition recording: `C:\Users\reube\.codex\worktrees\e119\WhatsappSharp\src\WhatsappSharp.McpServer\Application\LifecycleTransitionService.cs`  
+Startup and recovery updates: `C:\Users\reube\.codex\worktrees\e119\WhatsappSharp\src\WhatsappSharp.McpServer\Application\StartupLifecycleCoordinator.cs`, `C:\Users\reube\.codex\worktrees\e119\WhatsappSharp\src\WhatsappSharp.McpServer\Application\InitialSyncCoordinator.cs`, `C:\Users\reube\.codex\worktrees\e119\WhatsappSharp\src\WhatsappSharp.McpServer\Application\RealtimeEventIngestionService.cs`  
+Diagnostics command: `C:\Users\reube\.codex\worktrees\e119\WhatsappSharp\src\WhatsappSharp.McpServer\Application\StatusCommandService.cs`, `C:\Users\reube\.codex\worktrees\e119\WhatsappSharp\src\WhatsappSharp.Host\Program.cs`  
+Operator runbook: `C:\Users\reube\.codex\worktrees\e119\WhatsappSharp\docs\demo-runbook.md`  
+Key integration coverage: `C:\Users\reube\.codex\worktrees\e119\WhatsappSharp\tests\WhatsappSharp.McpServer.IntegrationTests\LifecycleRecoveryIntegrationTests.cs`, `C:\Users\reube\.codex\worktrees\e119\WhatsappSharp\tests\WhatsappSharp.McpServer.IntegrationTests\McpHostIntegrationTests.cs`  
+Verification commands: `dotnet build WhatsappSharp.slnx`, `dotnet test WhatsappSharp.slnx`

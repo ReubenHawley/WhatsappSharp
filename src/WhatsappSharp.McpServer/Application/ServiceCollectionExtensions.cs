@@ -72,6 +72,8 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IMediaContentFetcher, HttpMediaContentFetcher>();
         services.AddSingleton<MediaDownloadService>();
         services.AddSingleton<WhatsappMcpToolService>();
+        services.AddSingleton<StatusCommandService>();
+        services.AddSingleton<LifecycleTransitionService>();
         services.AddSingleton<StartupLifecycleCoordinator>();
         services.AddHostedService<StartupLifecycleHostedService>();
 

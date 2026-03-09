@@ -10,7 +10,9 @@ public sealed class RealtimeEventIngestionService(
     IMessageRepository messageRepository,
     ISyncCheckpointRepository syncCheckpointRepository,
     ILifecycleStateStore lifecycleStateStore,
+    LifecycleTransitionService lifecycleTransitionService,
     IWhatsappAuthAdapter authAdapter,
+    ISessionRepository sessionRepository,
     TimeProvider timeProvider,
     ILogger<RealtimeEventIngestionService> logger)
 {
@@ -70,6 +72,38 @@ public sealed class RealtimeEventIngestionService(
                 break;
 
             case ConnectionStateChangedEvent connectionStateChanged:
+                if (connectionStateChanged.IsConnected)
+                {
+                    if (!authAdapter.IsConnected)
+                    {
+                        await authAdapter.ConnectAsync(cancellationToken);
+                    }
+
+                    if (lifecycleStateStore.CurrentState == LifecycleState.RestoringSession)
+                    {
+                        await lifecycleTransitionService.TransitionAsync(
+                            LifecycleState.Ready,
+                            "Realtime connection recovered.",
+                            cancellationToken);
+                    }
+                }
+                else
+                {
+                    await authAdapter.DisconnectAsync(cancellationToken);
+
+                    if (lifecycleStateStore.CurrentState == LifecycleState.Ready)
+                    {
+                        await lifecycleTransitionService.TransitionAsync(
+                            LifecycleState.RestoringSession,
+                            "Realtime connection lost; waiting for recovery.",
+                            cancellationToken);
+                    }
+                }
+
+                logger.LogInformation(
+                    "Realtime connection state changed. IsConnected={IsConnected} LifecycleState={LifecycleState}",
+                    connectionStateChanged.IsConnected,
+                    lifecycleStateStore.CurrentState);
                 await syncCheckpointRepository.UpsertAsync(
                     new SyncCheckpointRecord(
                         "realtime.connection",
@@ -81,8 +115,13 @@ public sealed class RealtimeEventIngestionService(
                 break;
 
             case SessionInvalidatedEvent sessionInvalidated:
-                lifecycleStateStore.TransitionTo(LifecycleState.ReauthRequired, timeProvider.GetUtcNow(), sessionInvalidated.Reason);
+                await lifecycleTransitionService.TransitionAsync(
+                    LifecycleState.ReauthRequired,
+                    sessionInvalidated.Reason,
+                    cancellationToken);
                 await authAdapter.DisconnectAsync(cancellationToken);
+                await sessionRepository.DeleteAsync(cancellationToken);
+                logger.LogWarning("Realtime session invalidation received. Reason={Reason}", sessionInvalidated.Reason);
                 await syncCheckpointRepository.UpsertAsync(
                     new SyncCheckpointRecord("realtime.session", sessionInvalidated.EventId, "Invalidated", 1, timeProvider.GetUtcNow()),
                     cancellationToken);

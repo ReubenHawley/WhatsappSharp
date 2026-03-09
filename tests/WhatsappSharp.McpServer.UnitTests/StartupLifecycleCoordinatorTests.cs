@@ -11,11 +11,16 @@ public sealed class StartupLifecycleCoordinatorTests
     public async Task StartAsync_WhenNoPersistedSession_TransitionsToPairingRequired()
     {
         var lifecycleStateStore = new InMemoryLifecycleStateStore();
+        var lifecycleEvents = new InMemoryLifecycleEventRepository();
         var sut = new StartupLifecycleCoordinator(
             lifecycleStateStore,
-            new StubAuthAdapter(isConnected: false, hasPersistedSession: false),
-            TimeProvider.System,
-            NullLogger<StartupLifecycleCoordinator>.Instance);
+            new LifecycleTransitionService(
+                lifecycleStateStore,
+                lifecycleEvents,
+                TimeProvider.System,
+                NullLogger<LifecycleTransitionService>.Instance),
+            new StubSessionRepository(SessionLoadResult.NotFound()),
+            TimeProvider.System);
 
         var result = await sut.StartAsync(CancellationToken.None);
 
@@ -39,16 +44,33 @@ public sealed class StartupLifecycleCoordinatorTests
     public async Task StartAsync_WhenPersistedSessionExists_TransitionsToRestoringSession()
     {
         var lifecycleStateStore = new InMemoryLifecycleStateStore();
+        var lifecycleEvents = new InMemoryLifecycleEventRepository();
+        var sessionRepository = new StubSessionRepository(
+            SessionLoadResult.Found(
+                new DeviceSession(
+                    "device-1",
+                    "session-material",
+                    DateTimeOffset.Parse("2026-03-06T10:00:00+00:00"),
+                    null,
+                    DateTimeOffset.Parse("2026-03-06T10:01:00+00:00"),
+                    DeviceSessionStatus.Authenticated)));
         var sut = new StartupLifecycleCoordinator(
             lifecycleStateStore,
-            new StubAuthAdapter(isConnected: false, hasPersistedSession: true),
-            TimeProvider.System,
-            NullLogger<StartupLifecycleCoordinator>.Instance);
+            new LifecycleTransitionService(
+                lifecycleStateStore,
+                lifecycleEvents,
+                TimeProvider.System,
+                NullLogger<LifecycleTransitionService>.Instance),
+            sessionRepository,
+            TimeProvider.System);
 
         var result = await sut.StartAsync(CancellationToken.None);
 
         Assert.Equal(LifecycleState.RestoringSession, result);
         Assert.Equal(LifecycleState.RestoringSession, lifecycleStateStore.CurrentState);
+        Assert.NotNull(sessionRepository.SavedSession);
+        Assert.Equal(DeviceSessionStatus.Restored, sessionRepository.SavedSession.Status);
+        Assert.NotNull(sessionRepository.SavedSession.RestoredAtUtc);
         Assert.Collection(
             lifecycleStateStore.Transitions,
             transition => Assert.Equal(LifecycleState.Starting, transition.CurrentState),
@@ -56,16 +78,46 @@ public sealed class StartupLifecycleCoordinatorTests
     }
 
     [Fact]
+    public async Task StartAsync_WhenStoredSessionIsInvalid_TransitionsToReauthRequired()
+    {
+        var lifecycleStateStore = new InMemoryLifecycleStateStore();
+        var lifecycleEvents = new InMemoryLifecycleEventRepository();
+        var sut = new StartupLifecycleCoordinator(
+            lifecycleStateStore,
+            new LifecycleTransitionService(
+                lifecycleStateStore,
+                lifecycleEvents,
+                TimeProvider.System,
+                NullLogger<LifecycleTransitionService>.Instance),
+            new StubSessionRepository(SessionLoadResult.Invalid("Stored session payload could not be decrypted.")),
+            TimeProvider.System);
+
+        var result = await sut.StartAsync(CancellationToken.None);
+
+        Assert.Equal(LifecycleState.ReauthRequired, result);
+        Assert.Equal(LifecycleState.ReauthRequired, lifecycleStateStore.CurrentState);
+        Assert.Collection(
+            lifecycleEvents.Entries,
+            entry => Assert.Equal(LifecycleState.Starting, entry.CurrentState),
+            entry => Assert.Equal(LifecycleState.ReauthRequired, entry.CurrentState));
+    }
+
+    [Fact]
     public async Task StartAsync_WhenLifecycleAlreadyStarted_Throws()
     {
         var lifecycleStateStore = new InMemoryLifecycleStateStore();
         lifecycleStateStore.TransitionTo(LifecycleState.Starting, DateTimeOffset.UtcNow, "Already started");
+        var lifecycleEvents = new InMemoryLifecycleEventRepository();
 
         var sut = new StartupLifecycleCoordinator(
             lifecycleStateStore,
-            new StubAuthAdapter(isConnected: false, hasPersistedSession: false),
-            TimeProvider.System,
-            NullLogger<StartupLifecycleCoordinator>.Instance);
+            new LifecycleTransitionService(
+                lifecycleStateStore,
+                lifecycleEvents,
+                TimeProvider.System,
+                NullLogger<LifecycleTransitionService>.Instance),
+            new StubSessionRepository(SessionLoadResult.NotFound()),
+            TimeProvider.System);
 
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => sut.StartAsync(CancellationToken.None).AsTask());
 
@@ -91,29 +143,18 @@ public sealed class StartupLifecycleCoordinatorTests
         Assert.Equal(expectedStates, Enum.GetNames<LifecycleState>());
     }
 
-    private sealed class StubAuthAdapter(bool isConnected, bool hasPersistedSession) : IWhatsappAuthAdapter
+    private sealed class StubSessionRepository(SessionLoadResult loadResult) : ISessionRepository
     {
-        public bool IsConnected { get; private set; } = isConnected;
+        public DeviceSession? SavedSession { get; private set; }
 
-        public ValueTask ConnectAsync(CancellationToken cancellationToken)
+        public ValueTask SaveAsync(DeviceSession session, CancellationToken cancellationToken)
         {
-            IsConnected = true;
-            return ValueTask.CompletedTask;
+            SavedSession = session;
+            return new ValueTask();
         }
 
-        public ValueTask DisconnectAsync(CancellationToken cancellationToken)
-        {
-            IsConnected = false;
-            return ValueTask.CompletedTask;
-        }
+        public ValueTask<SessionLoadResult> LoadAsync(CancellationToken cancellationToken) => ValueTask.FromResult(loadResult);
 
-        public ValueTask<bool> HasPersistedSessionAsync(CancellationToken cancellationToken) =>
-            ValueTask.FromResult(hasPersistedSession);
-
-        public ValueTask<PairingCodePayload> RequestPairingCodeAsync(CancellationToken cancellationToken) =>
-            ValueTask.FromResult(new PairingCodePayload("pairing", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(1)));
-
-        public ValueTask<LinkedDeviceSession> WaitForPairingLinkAsync(CancellationToken cancellationToken) =>
-            throw new NotSupportedException();
+        public ValueTask DeleteAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
     }
 }
