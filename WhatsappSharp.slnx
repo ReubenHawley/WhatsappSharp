@@ -1,5 +1,6 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/WhatsappSharp.Host/WhatsappSharp.Host.csproj" />
     <Project Path="src/WhatsappSharp.McpServer/WhatsappSharp.McpServer.csproj" />
   </Folder>
   <Folder Name="/tests/">

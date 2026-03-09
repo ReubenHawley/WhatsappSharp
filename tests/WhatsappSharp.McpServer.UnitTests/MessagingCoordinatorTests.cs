@@ -9,10 +9,11 @@ public sealed class MessagingCoordinatorTests
     [Fact]
     public async Task SendTextMessageAsync_WhenSessionDisconnected_ThrowsAndAuditsFailure()
     {
-        var adapter = new FakeAdapter(isConnected: false);
+        var authAdapter = new FakeAuthAdapter(isConnected: false);
+        var messagingAdapter = new FakeMessagingAdapter();
         var policy = new AllowAllPolicy();
         var audit = new InMemoryAuditLog();
-        var sut = new MessagingCoordinator(adapter, policy, audit);
+        var sut = new MessagingCoordinator(authAdapter, messagingAdapter, policy, audit);
 
         var request = new SendMessageRequest("12345@wa", "Hello");
 
@@ -26,17 +27,18 @@ public sealed class MessagingCoordinatorTests
     [Fact]
     public async Task SendTextMessageAsync_WhenPolicyRejects_DoesNotSendAndAuditsFailure()
     {
-        var adapter = new FakeAdapter(isConnected: true);
+        var authAdapter = new FakeAuthAdapter(isConnected: true);
+        var messagingAdapter = new FakeMessagingAdapter();
         var policy = new BlocklistPolicy(new[] { "12345@wa" });
         var audit = new InMemoryAuditLog();
-        var sut = new MessagingCoordinator(adapter, policy, audit);
+        var sut = new MessagingCoordinator(authAdapter, messagingAdapter, policy, audit);
 
         var request = new SendMessageRequest("12345@wa", "Hello");
 
         var ex = await Assert.ThrowsAsync<UnauthorizedAccessException>(() => sut.SendTextMessageAsync(request, CancellationToken.None).AsTask());
 
         Assert.Equal("Send policy rejected the outbound message.", ex.Message);
-        Assert.Empty(adapter.SentMessages);
+        Assert.Empty(messagingAdapter.SentMessages);
         Assert.Single(audit.Entries);
         Assert.Equal(AuditAction.SendMessageDenied, audit.Entries[0].Action);
     }
@@ -44,28 +46,27 @@ public sealed class MessagingCoordinatorTests
     [Fact]
     public async Task SendTextMessageAsync_WhenAllowed_SendsAndAuditsSuccess()
     {
-        var adapter = new FakeAdapter(isConnected: true);
+        var authAdapter = new FakeAuthAdapter(isConnected: true);
+        var messagingAdapter = new FakeMessagingAdapter();
         var policy = new AllowAllPolicy();
         var audit = new InMemoryAuditLog();
-        var sut = new MessagingCoordinator(adapter, policy, audit);
+        var sut = new MessagingCoordinator(authAdapter, messagingAdapter, policy, audit);
 
         var request = new SendMessageRequest("67890@wa", "Status update");
 
         var result = await sut.SendTextMessageAsync(request, CancellationToken.None);
 
         Assert.Equal("msg-1", result.ProviderMessageId);
-        Assert.Single(adapter.SentMessages);
-        Assert.Single(audit.Entries);
-        Assert.Equal(AuditAction.SendMessageSucceeded, audit.Entries[0].Action);
+        Assert.Single(messagingAdapter.SentMessages);
+        Assert.Collection(
+            audit.Entries,
+            entry => Assert.Equal(AuditAction.SendMessageAllowed, entry.Action),
+            entry => Assert.Equal(AuditAction.SendMessageSucceeded, entry.Action));
     }
 
-    private sealed class FakeAdapter(bool isConnected) : IWhatsappSessionAdapter
+    private sealed class FakeAuthAdapter(bool isConnected) : IWhatsappAuthAdapter
     {
-        private int _counter;
-
         public bool IsConnected { get; private set; } = isConnected;
-
-        public List<SendMessageRequest> SentMessages { get; } = new();
 
         public ValueTask ConnectAsync(CancellationToken cancellationToken) => new();
 
@@ -74,6 +75,22 @@ public sealed class MessagingCoordinatorTests
             IsConnected = false;
             return ValueTask.CompletedTask;
         }
+
+        public ValueTask<bool> HasPersistedSessionAsync(CancellationToken cancellationToken) =>
+            ValueTask.FromResult(false);
+
+        public ValueTask<PairingCodePayload> RequestPairingCodeAsync(CancellationToken cancellationToken) =>
+            ValueTask.FromResult(new PairingCodePayload("pairing", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(1)));
+
+        public ValueTask<LinkedDeviceSession> WaitForPairingLinkAsync(CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+    }
+
+    private sealed class FakeMessagingAdapter : IWhatsappMessagingAdapter
+    {
+        private int _counter;
+
+        public List<SendMessageRequest> SentMessages { get; } = new();
 
         public ValueTask<SendMessageResult> SendTextMessageAsync(SendMessageRequest request, CancellationToken cancellationToken)
         {
